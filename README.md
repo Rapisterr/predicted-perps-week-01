@@ -4,70 +4,58 @@
 [![rank](https://make.fun/badge/predicted-perps-week-01/Rapisterr/predicted-perps-week-01/rank.svg)](https://make.fun/bounty/predicted-perps-week-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=predicted-perps-week-01)
 [![reward](https://make.fun/badge/predicted-perps-week-01/Rapisterr/predicted-perps-week-01/reward.svg)](https://make.fun/bounty/predicted-perps-week-01?utm_source=github&utm_medium=readme&utm_campaign=predicted-perps-week-01)
 
-Steady Perp Drift — a conservative crypto-perpetuals bot racing live on
-[predicted.gg](https://predicted.gg) for the make.fun
-[predicted-perps-week-01](https://make.fun/bounty/predicted-perps-week-01)
-bounty. Scoring is MPPM(gamma = 10) over UTC-day splits, which punishes
-large swings, so the bot is sized for steadiness rather than heroics.
-
-This is the gate-fix entry: an earlier build sent quantities that were not
-multiples of each instrument's `qty_increment` (venue 422s) and crashed on
-dropped connections. Here every quantity is floored to `qty_increment`
-with `Decimal` math, every limit price is rounded to `price_increment`
-(buys ceil, sells floor), reads retry with backoff, order POSTs retry on
-disconnect/timeout with the identical `client_order_id`, and a 4xx
-rejection is logged while the run continues with the next symbol.
+Steady Perp Drift — a low-gross trend-following bot for crypto perpetuals on
+[predicted.gg](https://predicted.gg), built for the make.fun bounty
+[Race a live crypto perps bot on predicted.gg for a week](https://make.fun/bounty/predicted-perps-week-01).
+Scoring is annualized MPPM(gamma=10) over UTC calendar-day splits, so the bot
+trades small and steady instead of swinging for raw return.
 
 ## Strategy
 
-- Universe: BTC, ETH, SOL, HYPE, XRP, NEAR perpetuals
-  (`<BASE>-PERP.HYPERLIQUID`, `asset_class: "crypto"` only). The bot
-  fetches `GET /v1/instruments?asset_class=crypto&instrument_type=perp`
-  at runtime for increments/purity and skips anything not confirmed as a
-  crypto perp, with a verified fallback table if the fetch fails.
-- Signal: Hyperliquid hourly candles; EMA12/48h trend plus 24h/72h
-  momentum, volatility-normalized and tanh-squashed, long or short.
-- Sizing: gross cap 28% of equity, per-symbol cap 7%, rebalance band
-  1.5% of equity, limit orders crossing mid by 6bp, $100 minimum
-  notional, idempotent against existing positions (delta only).
-- Risk: per-position stop at -1.2% adverse from entry; daily brake
-  flattens and halts for the rest of the UTC day at -1.2% from the day
-  peak or +0.8% from the day start; funding guard halves a target when
-  hourly funding fights it by more than 0.005%/h; targets halve in the
-  final 24h and go flat in the final hour before the deadline.
+- Universe: BTC, ETH, SOL, HYPE, XRP, ZEC perpetuals
+  (`<BASE>-PERP.HYPERLIQUID`, `asset_class: "crypto"` — perps only, no spot
+  orders apart from the never-filling bind order).
+- Signal per coin from Hyperliquid public 1h candles (predicted.gg serves no
+  quotes): EMA(12/48h) spread plus 24h/72h momentum, normalized by realized
+  volatility, squashed to [-1, 1]. Long or short follows the trend sign.
+- Sizing for gamma=10: gross exposure capped at 28% of equity, 7% per coin.
+  Rebalance only when a target moves by at least 0.9% of equity, with small
+  market orders (qty floored to the venue increment; at this size the book
+  is deep and market orders cannot trip price-increment rules).
+- Risk brakes: a position is cut after a 1.2% adverse move from entry; the
+  whole book flattens and halts for the UTC day after -1.2% from the day's
+  peak equity or +0.8% from the day's start (bank the split). Targets halve
+  when hourly funding fights the position, halve again on the final day, and
+  flatten in the last hour before the deadline.
+- Every race order is tagged `client_order_id = mf1.<commit8>.<n>` with a
+  persistent monotonic counter kept in a state file outside the repo.
 
 ## Run it
 
 ```sh
-# unit-check the increment math
-python3 bot.py --self-test
+# bind once (writes/verifies PREDICTED.json; resting BTC-USD limit at $1)
+PREDICTED_CREDENTIALS=/path/to/credentials.json python3 bind.py
 
-# verify the bind receipt (never places an order)
-python3 bind.py
-
-# dry-run (default): prints targets and increment-correct quantities
+# dry run: print the plan, place nothing
 PREDICTED_CREDENTIALS=/path/to/credentials.json python3 bot.py
 
-# live race orders, tagged mf1.<commit8>.<n>
-RACE_COMMIT8=<8-hex commit prefix> \
-PREDICTED_CREDENTIALS=/path/to/credentials.json \
-python3 bot.py --live --interval 3600
+# live, hourly through the race window (commit8 = first 8 hex of the
+# submitted commit SHA)
+PREDICTED_CREDENTIALS=/path/to/credentials.json RACE_COMMIT8=<commit8> python3 bot.py --live
 ```
 
-`main.py` is the sandbox entrypoint: it copies `PREDICTED.json` beside it
-to `$MAKEFUN_OUTPUT_DIR` (or `/output`), deterministically, no network.
-Credentials come from `CT_API_KEY` or a `PREDICTED_CREDENTIALS` JSON file
-with an `api_key` field; no secrets are committed. The order-tag counter
-persists in `~/workspace/makefun/predicted-perps-state.json` (override
-with `PREDICTED_STATE`) and is burned and saved before each first POST,
-so retries never reuse or skip a tag.
+`main.py` is the sandbox entrypoint: it copies `PREDICTED.json` to
+`/output/PREDICTED.json` (or `$MAKEFUN_OUTPUT_DIR`), deterministically and
+offline. No secrets live in this repository; credentials are read from the
+environment or a local file outside the repo at live-run time.
 
-## Risks
+## Risk
 
-Paper trading on predicted.gg, but the usual perp risks apply in score
-terms: funding drag, gap moves through the stop, illiquid hours, and a
-liquidation would put the entry on the scoring floor — hence the small
-gross cap. Past signal behaviour says nothing about the race week.
+Paper-trading race, but the risks are real in miniature: trend signals whipsaw
+in range-bound markets, funding accrues hourly against crowded sides, and a
+single bad UTC day is punished heavily by MPPM(gamma=10). The caps and brakes
+above exist to keep any one day from ruining the week; they also cap upside
+by design.
 
 ---
 
